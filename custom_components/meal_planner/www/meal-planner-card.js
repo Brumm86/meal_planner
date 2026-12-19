@@ -20,7 +20,7 @@
 (function () {
   "use strict";
 
-  var CARD_VERSION = "0.7.0";
+  var CARD_VERSION = "0.8.0";
   var QUICK_TEXTS = ["Reste", "Auswärts", "Bestellen"];
 
   function esc(value) {
@@ -120,6 +120,7 @@
     ".portions button{background:none;border:none;color:inherit;padding:2px 6px;font-size:1.1em}" +
     ".day .sides{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:2px 4px;font-size:.9em}" +
     ".day .sides .chip{margin:0}" +
+    ".day .sides select{padding:2px 6px;font-size:.95em}" +
     "label.check{display:flex;align-items:center;gap:8px;margin:4px 0;cursor:pointer}" +
     "label.check input{width:18px;height:18px;margin:0}" +
     ".chip{display:inline-block;background:var(--secondary-background-color);border-radius:12px;padding:2px 10px;margin:0 4px 4px 0;font-size:.85em;border:none;color:var(--primary-text-color)}" +
@@ -175,7 +176,7 @@
       this._error = "";
       this._editor = null; // {id, draft}
       this._selectedId = null;
-      this._picker = null; // {date, search, tag, sort}
+      this._picker = null; // {date, search, tag, sort, kind: "main"|"side"}
       this._sugg = null; // {items: [{date, recipe_id}], unfilled: [date], rejected: [recipe_id], loading, message}
       this._search = "";
       this._tagFilter = "";
@@ -396,6 +397,7 @@
               var recipe = self._recipe(entry.recipe_id);
               var portions = entry.portions || snap.settings.household_size;
               html += '<div class="meal"><span class="name">' + esc(recipe ? recipe.name : "(Rezept fehlt)") + "</span>";
+              if (recipe && !hasRole(recipe, "main")) html += ' <span class="muted">· Beilage</span>';
               if (entry.precooked) html += ' <span class="muted">· vorgekocht</span>';
               if (recipe && recipe.duration_min) html += ' <span class="muted">· ' + recipe.duration_min + " min</span>";
               html += "</div>";
@@ -421,18 +423,29 @@
 
     // Side dishes of a recipe entry: toggle chips for the side dishes deposited at
     // the recipe (on = hangs at this entry); ones attached by other means stay visible.
+    // A dropdown offers every other side dish, deposited or not. A recipe that is
+    // only a side dish (planned on its own) carries no side dishes.
     _renderSides(entry, recipe) {
       var self = this;
+      if (!hasRole(recipe, "main")) return "";
       var attached = entry.side_ids || [];
       var offered = ((recipe && recipe.side_ids) || []).filter(function (id) { return self._recipe(id); });
       var ids = offered.slice();
       attached.forEach(function (id) { if (ids.indexOf(id) < 0 && self._recipe(id)) ids.push(id); });
-      if (!ids.length) return "";
+      var others = this._snap.recipes
+        .filter(function (r) { return hasRole(r, "side") && r.id !== entry.recipe_id && ids.indexOf(r.id) < 0; })
+        .sort(function (a, b) { return a.name.localeCompare(b.name, "de"); });
+      if (!ids.length && !others.length) return "";
       var html = '<div class="sides"><span class="muted">Beilagen:</span>';
       ids.forEach(function (id) {
         var on = attached.indexOf(id) >= 0;
         html += '<button class="chip' + (on ? " on" : "") + '" data-action="toggle-side" data-entry="' + esc(entry.id) + '" data-side="' + esc(id) + '" title="' + (on ? "Beilage entfernen" : "Beilage dazu") + '">' + (on ? "✓ " : "+ ") + esc(self._recipe(id).name) + "</button>";
       });
+      if (others.length) {
+        html += '<select class="side-add" data-entry="' + esc(entry.id) + '" title="Weitere Beilage wählen"><option value="">+ Beilage wählen…</option>';
+        others.forEach(function (r) { html += '<option value="' + esc(r.id) + '">' + esc(r.name) + "</option>"; });
+        html += "</select>";
+      }
       return html + "</div>";
     }
 
@@ -633,7 +646,8 @@
       var p = this._picker;
       var snap = this._snap;
       var onDay = (snap.plan[p.date] || []).map(function (e) { return e.recipe_id; });
-      var recipes = snap.recipes.filter(function (r) { return onDay.indexOf(r.id) < 0 && hasRole(r, "main"); });
+      var kind = p.kind === "side" ? "side" : "main";
+      var recipes = snap.recipes.filter(function (r) { return onDay.indexOf(r.id) < 0 && hasRole(r, kind); });
       var q = fold(p.search || "");
       recipes = recipes.filter(function (r) {
         if (p.tag && r.tags.indexOf(p.tag) < 0) return false;
@@ -654,13 +668,15 @@
         QUICK_TEXTS.map(function (t) { return '<button class="chip" data-action="set-text" data-text="' + esc(t) + '">' + esc(t) + "</button>"; }).join("") +
         '<div class="toolbar" style="margin-top:6px"><input id="mp-free-text" placeholder="Eigener Eintrag (z. B. Kantine)" style="flex:1" />' +
         '<button class="btn small" data-action="set-free-text">Übernehmen</button></div></div>' +
+        '<div style="margin-bottom:6px"><button class="chip' + (kind === "main" ? " on" : "") + '" data-action="picker-kind" data-kind="main">Hauptgerichte</button>' +
+        '<button class="chip' + (kind === "side" ? " on" : "") + '" data-action="picker-kind" data-kind="side">Beilagen</button></div>' +
         '<div class="toolbar"><input id="mp-picker-search" placeholder="Rezept suchen…" value="' + esc(p.search || "") + '" style="flex:1" />' +
         '<select id="mp-picker-sort"><option value="name"' + (p.sort === "name" ? " selected" : "") + '>Nach Name</option><option value="oldest"' + (p.sort === "oldest" ? " selected" : "") + ">Lange nicht geplant zuerst</option></select></div>";
       if (snap.tags.length) {
         html += "<div>" + snap.tags.map(function (t) { return '<button class="chip' + (p.tag === t ? " on" : "") + '" data-action="picker-tag" data-tag="' + esc(t) + '">' + esc(t) + "</button>"; }).join("") + "</div>";
       }
       html += '<div class="rlist">';
-      if (!recipes.length) html += '<div class="muted" style="padding:8px">Keine Rezepte gefunden.</div>';
+      if (!recipes.length) html += '<div class="muted" style="padding:8px">Keine ' + (kind === "side" ? "Beilagen" : "Rezepte") + ' gefunden.</div>';
       recipes.forEach(function (r) {
         html +=
           '<button class="ritem" data-action="set-recipe" data-recipe="' + esc(r.id) + '"><div>' + esc(r.name) + "</div>" +
@@ -1271,6 +1287,15 @@
 
     _onChange(ev) {
       var t = ev.target;
+      if (t.classList && t.classList.contains("side-add")) {
+        var aentry = this._findEntry(t.getAttribute("data-entry"));
+        if (aentry && t.value) {
+          var asides = (aentry.side_ids || []).slice();
+          if (asides.indexOf(t.value) < 0) asides.push(t.value);
+          this._call({ type: "meal_planner/plan/sides", entry_id: aentry.id, side_ids: asides }).catch(function () {});
+        }
+        return;
+      }
       if (t.id === "mp-picker-sort") {
         this._picker.sort = t.value;
         this._render();
@@ -1354,11 +1379,16 @@
           this._render();
           break;
         case "pick":
-          this._picker = { date: date, search: "", tag: "", sort: "name" };
+          this._picker = { date: date, search: "", tag: "", sort: "name", kind: "main" };
           this._render();
           break;
         case "close-picker":
           this._picker = null;
+          this._render();
+          break;
+        case "picker-kind":
+          this._picker.kind = el.getAttribute("data-kind") === "side" ? "side" : "main";
+          this._picker.tag = "";
           this._render();
           break;
         case "picker-tag":

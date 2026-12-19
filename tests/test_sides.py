@@ -479,3 +479,28 @@ async def test_move_day_rejects_past(hass, init_integration) -> None:
     with pytest.raises(MealPlannerError) as err:
         await c.async_move_day(_day(-1), _day(1))
     assert err.value.code == "date_in_past"
+
+
+async def test_side_dish_can_be_planned_on_its_own(hass, init_integration) -> None:
+    c = init_integration.runtime_data  # household 4
+    gratin = await _recipe(
+        c,
+        "Gratin",
+        roles=["side"],
+        base_portions=2,
+        ingredients=[{"name": "Kartoffeln", "amount": 400, "unit": "g"}],
+    )
+    entry = await c.async_add_meal(_day(1), recipe_id=gratin["id"])
+    assert entry["recipe_id"] == gratin["id"] and entry["side_ids"] == []
+    positions = {p["name"]: p["amount"] for p in c.compute_shopping(_day(1), _day(1))["positions"]}
+    assert positions == {"Kartoffeln": 800.0}  # household 4 on a recipe for 2
+
+
+async def test_any_side_dish_can_hang_at_a_main_dish(hass, init_integration) -> None:
+    c = init_integration.runtime_data
+    deposited = await _recipe(c, "Spaetzle", roles=["side"])
+    other = await _recipe(c, "Salat", roles=["side"])
+    schnitzel = await _recipe(c, "Schnitzel", side_ids=[deposited["id"]])
+    entry = await c.async_add_meal(_day(1), recipe_id=schnitzel["id"])
+    await c.async_set_sides(entry["id"], [deposited["id"], other["id"]])  # other: not deposited
+    assert c.plan.data[entry["id"]]["side_ids"] == [deposited["id"], other["id"]]
